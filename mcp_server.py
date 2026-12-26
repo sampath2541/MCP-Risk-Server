@@ -1,7 +1,11 @@
 import os
+import hmac
 import requests
 from fastmcp import FastMCP
 from dotenv import load_dotenv
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 
 load_dotenv()
 
@@ -11,6 +15,35 @@ BASE_URL = "https://foundry-app-risk-api-2026.azurewebsites.net/api"
 FUNC_KEY_GET_RISK = os.environ["FUNC_KEY_GET_RISK"]
 FUNC_KEY_HISTORY = os.environ["FUNC_KEY_HISTORY"]
 FUNC_KEY_QUEUE = os.environ["FUNC_KEY_QUEUE"]
+MCP_API_KEY = os.environ.get("MCP_API_KEY", "")
+
+
+class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        # Allow health probes if needed, protect /mcp
+        if request.url.path.startswith("/mcp"):
+            if not MCP_API_KEY:
+                return JSONResponse(
+                    {"error": "Server misconfigured: MCP_API_KEY not set"},
+                    status_code=500,
+                )
+
+            auth_header = request.headers.get("Authorization", "")
+            api_key_header = request.headers.get("x-api-key", "")
+
+            token = ""
+            if auth_header.lower().startswith("bearer "):
+                token = auth_header[7:].strip()
+            elif api_key_header:
+                token = api_key_header.strip()
+
+            if not token or not hmac.compare_digest(token, MCP_API_KEY):
+                return JSONResponse(
+                    {"error": "Unauthorized: invalid or missing API key"},
+                    status_code=401,
+                )
+
+        return await call_next(request)
 
 
 @mcp.tool()
@@ -62,5 +95,9 @@ def queue_full_tenant_scan(app_name: str = "") -> dict:
 
 
 if __name__ == "__main__":
-    # Streamable HTTP transport for cloud hosting (Azure Container Apps)
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=8000)
+    mcp.run(
+        transport="streamable-http",
+        host="0.0.0.0",
+        port=8000,
+        middleware=[Middleware(ApiKeyAuthMiddleware)],
+    )
